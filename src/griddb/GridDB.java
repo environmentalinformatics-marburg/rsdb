@@ -1,23 +1,16 @@
 package griddb;
 
-import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.PrintWriter;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.NavigableSet;
 import java.util.stream.Stream;
-
 
 import org.tinylog.Logger;
 import org.yaml.snakeyaml.Yaml;
@@ -30,6 +23,7 @@ import rasterunit.TileCollection;
 import rasterunit.TileKey;
 import rasterunit.TileStorage;
 import rasterunit.TileStorageConfig;
+import util.FileUtil;
 import util.Range2d;
 import util.collections.ReadonlyNavigableSetView;
 import util.collections.vec.ReadonlyVecView;
@@ -50,8 +44,6 @@ public class GridDB implements AutoCloseable {
 	private final Path path;
 	private final Path metaPath;
 	public final File metaFile;
-	private final Path metaPathTemp;
-	private final File metaFileTemp;
 
 	private ExtendedMeta extendedMeta = null;
 
@@ -79,8 +71,6 @@ public class GridDB implements AutoCloseable {
 		String fileMetaName = name + ".yml";
 		metaPath = path.resolve(fileMetaName);
 		metaFile = metaPath.toFile();
-		metaPathTemp = Paths.get(metaPath.toString()+"_temp");
-		metaFileTemp = metaPathTemp.toFile();
 	}
 
 	public RasterUnitStorage storage() {
@@ -244,11 +234,7 @@ public class GridDB implements AutoCloseable {
 		try {
 			Logger.info("write meta " + metaPath);
 			LinkedHashMap<String, Object> map = metaToYaml();
-			Yaml yaml = new Yaml();
-			PrintWriter out = new PrintWriter(new BufferedWriter(new FileWriter(metaFileTemp)));
-			yaml.dump(map, out);
-			out.close();
-			Files.move(metaPathTemp, metaPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			FileUtil.writeSafeYAML(metaPath, map, true);			
 			unsetUnsavedMetaChanges();
 		} catch (Exception e) {
 			Logger.warn(e);

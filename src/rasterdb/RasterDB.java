@@ -1,16 +1,10 @@
 package rasterdb;
 
-import java.io.BufferedWriter;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -40,6 +34,7 @@ import rasterunit.RasterUnitStorage;
 import rasterunit.TileStorage;
 import rasterunit.TileStorageConfig;
 import remotetask.MessageSink;
+import util.FileUtil;
 import util.Range2d;
 import util.Util;
 import util.yaml.YamlMap;
@@ -89,6 +84,8 @@ public class RasterDB implements AutoCloseable {
 	private String storageType = null;
 	private int tilePixelLen = 0;
 	private String pyramidType = null;
+	
+	private boolean metaValid = true;
 
 	private static final CRSFactory CRS_FACTORY = new CRSFactory();
 
@@ -203,6 +200,10 @@ public class RasterDB implements AutoCloseable {
 	}
 
 	public synchronized void writeMeta() {
+		if (!metaValid) {
+	        Logger.warn("writeMeta skipped: meta state invalid (readMeta failed) " + metaPath);
+	        return;
+	    }
 		try {
 			LinkedHashMap<String, Object> map = new LinkedHashMap<String, Object>();
 			map.put("type", TYPE);
@@ -255,95 +256,93 @@ public class RasterDB implements AutoCloseable {
 			} catch (Exception e) {
 				Logger.warn(e);
 			}
-			Yaml yaml = new Yaml();
-			Path writepath = Paths.get(metaPath.toString()+"_temp");
-			PrintWriter out = new PrintWriter(new BufferedWriter(new FileWriter(writepath.toFile())));
-			yaml.dump(map, out);
-			out.close();
-			Files.move(writepath, metaPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			FileUtil.writeSafeYAML(metaPath, map, true);
 		} catch (Exception e) {
 			Logger.warn(e);
+			throw e;
 		}
 	}
 
 	@SuppressWarnings("unchecked")
 	public synchronized void readMeta() {
-		try {
-			ref = GeoReference.EMPTY_DEFAULT;
-			associated = new Associated();
-			bandMap.clear();
-			if (metaPath.toFile().exists()) {
-				InputStream in = new FileInputStream(metaPath.toFile());
-				YamlMap yamlMap = YamlMap.ofObject(new Yaml().load(in));
-				in.close();
-				String type = yamlMap.getString("type");
-				if (!type.equals(TYPE)) {
-					throw new RuntimeException("wrong type: " + type);
-				}
-				version = yamlMap.optInt("version", version);
-				if (yamlMap.contains("ref")) {
-					ref = GeoReference.ofYaml(yamlMap.getMap("ref"));
-				}
-				if (yamlMap.contains("bands")) {
-					@SuppressWarnings("unchecked")
-					Map<Number, Object> m = (Map<Number, Object>) yamlMap.getObject("bands");
-					for (Entry<Number, Object> entry : m.entrySet()) {
-						int index = entry.getKey().intValue();
-						YamlMap bm = YamlMap.ofObject(entry.getValue());
-						Band band = Band.ofYaml(bm, index);
-
-						bandMap.put(index, band);
-					}
-				}
-				if (yamlMap.contains("associated")) {
-					associated = Associated.ofYaml(yamlMap.getMap("associated"));
-				}
-				acl = ACL.ofRoles(yamlMap.optList("acl").asStrings());
-				acl_mod = ACL.ofRoles(yamlMap.optList("acl_mod").asStrings());
-				acl_owner = ACL.ofRoles(yamlMap.optList("acl_owner").asStrings());
-				informal = Informal.ofYaml(yamlMap);
-				if(yamlMap.contains("local_extent")) {
-					local_extent = Range2d.ofYaml(yamlMap.getMap("local_extent"));
-				} else {
-					local_extent = null;
-				}
-				storageType = yamlMap.optString("storage_type", "RasterUnit"); // Compatibility with old formats
-				pyramidType = yamlMap.optString("pyramid_type", PYRAMID_TYPE_FILES_DIV4); // Compatibility with old formats
-				tilePixelLen = yamlMap.optInt("tile_pixel_len", 256); // Compatibility with old formats
-				timeMap.clear();
-				if(yamlMap.contains("time_slices")) {
-					TimeSlice.yamlToTimeMap((Map<?, Object>) yamlMap.getObject("time_slices"), timeMap);					
-				}
-				try {
-					customWmsMap.clear();
-					if(yamlMap.contains("custom_wms")) {
-						yamlMap.getMap("custom_wms").forEachKey((yaml, key) -> {
-							CustomWMS customWMS = CustomWMS.ofYaml(yaml.getMap(key));
-							customWmsMap.put(key, customWMS);
-						});
-					}
-				} catch(Exception e) {
-					e.printStackTrace();
-					Logger.warn(e);
-				}
-				try {
-					customWcsMap.clear();
-					if(yamlMap.contains("custom_wcs")) {
-						yamlMap.getMap("custom_wcs").forEachKey((yaml, key) -> {
-							CustomWCS customWCS = CustomWCS.ofYaml(yaml.getMap(key));
-							customWcsMap.put(key, customWCS);
-						});
-					}
-				} catch(Exception e) {
-					e.printStackTrace();
-					Logger.warn(e);
-				}
-			}
-			//Logger.info("*** ref *** " + ref + "    of   " + metaPath);
-		} catch (Exception e) {
-			e.printStackTrace();
-			Logger.warn(e);
-		}
+	    try {
+	        ref = GeoReference.EMPTY_DEFAULT;
+	        associated = new Associated();
+	        bandMap.clear();
+	        if (Files.exists(metaPath)) {
+	            YamlMap yamlMap;
+	            try (InputStream in = Files.newInputStream(metaPath)) {
+	                Object y = new Yaml().load(in);
+	                if (y == null) {
+	                    throw new RuntimeException("meta file is empty: " + metaPath);
+	                }
+	                yamlMap = YamlMap.ofObject(y);
+	            }
+	            String type = yamlMap.getString("type");
+	            if (!TYPE.equals(type)) {
+	                throw new RuntimeException("wrong type: " + type);
+	            }
+	            version = yamlMap.optInt("version", version);
+	            if (yamlMap.contains("ref")) {
+	                ref = GeoReference.ofYaml(yamlMap.getMap("ref"));
+	            }
+	            if (yamlMap.contains("bands")) {
+	                Map<Number, Object> m = (Map<Number, Object>) yamlMap.getObject("bands");
+	                for (Entry<Number, Object> entry : m.entrySet()) {
+	                    int index = entry.getKey().intValue();
+	                    YamlMap bm = YamlMap.ofObject(entry.getValue());
+	                    Band band = Band.ofYaml(bm, index);
+	                    bandMap.put(index, band);
+	                }
+	            }
+	            if (yamlMap.contains("associated")) {
+	                associated = Associated.ofYaml(yamlMap.getMap("associated"));
+	            }
+	            acl = ACL.ofRoles(yamlMap.optList("acl").asStrings());
+	            acl_mod = ACL.ofRoles(yamlMap.optList("acl_mod").asStrings());
+	            acl_owner = ACL.ofRoles(yamlMap.optList("acl_owner").asStrings());
+	            informal = Informal.ofYaml(yamlMap);
+	            if (yamlMap.contains("local_extent")) {
+	                local_extent = Range2d.ofYaml(yamlMap.getMap("local_extent"));
+	            } else {
+	                local_extent = null;
+	            }
+	            storageType = yamlMap.optString("storage_type", "RasterUnit"); // Compatibility with old formats
+	            pyramidType = yamlMap.optString("pyramid_type", PYRAMID_TYPE_FILES_DIV4); // Compatibility with old formats
+	            tilePixelLen = yamlMap.optInt("tile_pixel_len", 256); // Compatibility with old formats
+	            timeMap.clear();
+	            if (yamlMap.contains("time_slices")) {
+	                TimeSlice.yamlToTimeMap((Map<?, Object>) yamlMap.getObject("time_slices"), timeMap);
+	            }
+	            try {
+	                customWmsMap.clear();
+	                if (yamlMap.contains("custom_wms")) {
+	                    yamlMap.getMap("custom_wms").forEachKey((yaml, key) -> {
+	                        CustomWMS customWMS = CustomWMS.ofYaml(yaml.getMap(key));
+	                        customWmsMap.put(key, customWMS);
+	                    });
+	                }
+	            } catch (Exception e) {
+	                Logger.warn(e);
+	            }
+	            try {
+	                customWcsMap.clear();
+	                if (yamlMap.contains("custom_wcs")) {
+	                    yamlMap.getMap("custom_wcs").forEachKey((yaml, key) -> {
+	                        CustomWCS customWCS = CustomWCS.ofYaml(yaml.getMap(key));
+	                        customWcsMap.put(key, customWCS);
+	                    });
+	                }
+	            } catch (Exception e) {
+	                Logger.warn(e);
+	            }
+	        }
+	        metaValid = true;
+	    } catch (Exception e) {
+	    	metaValid = false;
+	        Logger.warn(e);
+	        throw new RuntimeException("error reading meta file " + metaPath, e);
+	    }
 	}
 
 	public synchronized Band createSpectralBand(int type, double wavelength, double fwhm, String title, String visualisation) {
@@ -646,7 +645,7 @@ public class RasterDB implements AutoCloseable {
 		RasterUnitStorage r = rasterPyr4Unit;
 		return r == null ? loadRasterPyr4Unit() : r;
 	}
-	
+
 	public synchronized RasterUnitStorage rasterUnitIfExist() {
 		if(rasterUnit != null) {
 			return rasterUnit;
@@ -656,7 +655,7 @@ public class RasterDB implements AutoCloseable {
 		}
 		return null;
 	}
-	
+
 	public synchronized RasterUnitStorage rasterPyr1UnitIfExist() {
 		if(rasterPyr1Unit != null) {
 			return rasterPyr1Unit;
@@ -666,7 +665,7 @@ public class RasterDB implements AutoCloseable {
 		}
 		return null;
 	}
-	
+
 	public synchronized RasterUnitStorage rasterPyr2UnitIfExist() {
 		if(rasterPyr2Unit != null) {
 			return rasterPyr2Unit;
@@ -676,7 +675,7 @@ public class RasterDB implements AutoCloseable {
 		}
 		return null;
 	}
-	
+
 	public synchronized RasterUnitStorage rasterPyr3UnitIfExist() {
 		if(rasterPyr3Unit != null) {
 			return rasterPyr3Unit;
@@ -686,7 +685,7 @@ public class RasterDB implements AutoCloseable {
 		}
 		return null;
 	}
-	
+
 	public synchronized RasterUnitStorage rasterPyr4UnitIfExist() {
 		if(rasterPyr4Unit != null) {
 			return rasterPyr4Unit;

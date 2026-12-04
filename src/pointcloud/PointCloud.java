@@ -38,8 +38,7 @@ import util.Range2d;
 import util.collections.ReadonlyNavigableSetView;
 import util.yaml.YamlMap;
 
-public class PointCloud implements AutoCloseable {
-	
+public class PointCloud implements AutoCloseable {	
 
 	private static final int CURRENT_VERSION_MAJOR = 1;
 	private static final int CURRENT_VERSION_MINOR = 0;

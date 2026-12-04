@@ -35,7 +35,6 @@ import util.Timer;
 import util.collections.ReadonlyNavigableSetView;
 
 public class TileStorage implements RasterUnitStorage {
-	
 
 	private final TileStorageConfig config;
 	private final FileChannel tileFileChannel;
@@ -49,9 +48,9 @@ public class TileStorage implements RasterUnitStorage {
 	public final ReadonlyNavigableSetView<TileKey> tileKeysReadonly;
 	public final ReadonlyNavigableSetView<BandKey> bandKeysReadonly;
 	public final ReadonlyNavigableSetView<Integer> timeKeysReadonly;
-	private NavigableSet<RowKey> rowKeys;
-	private NavigableSet<BandKey> bandKeys;
-	private NavigableSet<Integer> timeKeys;
+	private final NavigableSet<RowKey> rowKeys;
+	private final NavigableSet<BandKey> bandKeys;
+	private final NavigableSet<Integer> timeKeys;
 
 	private void addKey(TileKey key) {
 		rowKeys.add(new RowKey(key.t, key.b, key.y));
@@ -97,7 +96,17 @@ public class TileStorage implements RasterUnitStorage {
 		fileLimit = new AtomicLong(Long.MIN_VALUE);
 		freeSet = new ConcurrentSkipListSet<FreeSlot>(FreeSlot.LEN_POS_COMPARATOR);
 		freeSetAddCounter = new AtomicInteger(0);
-		open();
+
+		try {
+			open();
+		} catch (Exception e) {
+			try {
+				tileFileChannel.close();
+			} catch (IOException e2) {
+				e.addSuppressed(e2);
+			}
+			throw e;
+		}
 	}
 
 	private void loadDirty() {
@@ -110,7 +119,7 @@ public class TileStorage implements RasterUnitStorage {
 		}
 	}
 
-	private void setDirty() throws IOException {
+	private synchronized void setDirty() throws IOException {
 		if(!dirty) {
 			if(!config.dirtyFile.createNewFile()) {
 				throw new RuntimeException("could not create dirty file");
@@ -119,7 +128,7 @@ public class TileStorage implements RasterUnitStorage {
 		}
 	}
 
-	private void unsetDirty() throws IOException {
+	private synchronized void unsetDirty() throws IOException {
 		if(dirty) {
 			if(!config.dirtyFile.delete()) {
 				throw new RuntimeException("could not delete dirty file");
@@ -129,97 +138,144 @@ public class TileStorage implements RasterUnitStorage {
 	}
 
 	public void writeTile(Tile tile) throws IOException {
-		optionalConsolidateFreeSlots();
-		flushLock.readLock().lock();
-		try {
-			setDirty();
-			TileKey key = tile.toTileKey();
-			TileSlot prevValue = null;
-			int concurrentUpdateWaitCount = 0;
-			while(true) {
-				prevValue = map.get(key);
-				if(prevValue == null) {
-					if(map.putIfAbsent(key, TileSlot.CONCURRENT_UPDATE) == null) {
-						break;
-					}
-				} else {
-					if(prevValue.isConcurrentUpdate()) {
-						if(concurrentUpdateWaitCount >= 10) {
-							try {							
-								Logger.info("wait for concurrent update (" + concurrentUpdateWaitCount + ")  " + key.toString());
-								Thread.sleep(concurrentUpdateWaitCount * 100);
-							} catch (InterruptedException e) {
-								Logger.error(e);
-							}
-						}
-						concurrentUpdateWaitCount++;
-						if(concurrentUpdateWaitCount > 100) {
-							String message = "could not write tile because of persisting concurrent updates " + key.toString();
-							Logger.error(message);
-							throw new RuntimeException(message);
-						}
-					} else {
-						if(map.replace(key, prevValue, TileSlot.CONCURRENT_UPDATE)) {
-							break;
-						}
-					}
-				}
-			}		
-			int len = tile.data.length;
-			FreeSlot freeSlotFull = null;
-			FreeSlot freeSlotPart = null;
-			long pos = Long.MIN_VALUE;
-			if(prevValue == null) {
-				FreeSlot writeSlot = pollFreeSlot(len);
-				if(writeSlot == null) {
-					pos = fileLimit.getAndAdd(len);
-				} else {
-					pos = writeSlot.pos;
-					int lenDiff = writeSlot.len - len;
-					if(lenDiff > 0) {
-						freeSlotPart = new FreeSlot(pos + len, lenDiff);
-					}
-				}
-			} else {
-				if(prevValue.len < len) {
-					freeSlotFull = new FreeSlot(prevValue.pos, prevValue.len);
-					FreeSlot writeSlot = pollFreeSlot(len);
-					if(writeSlot == null) {
-						pos = fileLimit.getAndAdd(len);
-					} else {
-						pos = writeSlot.pos;
-						int lenDiff = writeSlot.len - len;
-						if(lenDiff > 0) {
-							freeSlotPart = new FreeSlot(pos + len, lenDiff);
-						}
-					}
-				} else {
-					pos = prevValue.pos;
-					int lenDiff = prevValue.len - len;
-					if(lenDiff > 0) {
-						freeSlotPart = new FreeSlot(pos + len, lenDiff);
-					}
-				}
-			}
+	    optionalConsolidateFreeSlots();
+	    flushLock.readLock().lock();
+	    try {
+	        setDirty();
+	        TileKey key = tile.toTileKey();
+	        TileSlot prevValue = acquireConcurrentUpdateMarker(key);
+	        final int len = tile.data.length;
 
-			int rev = prevValue == null ? ThreadLocalRandom.current().nextInt() : prevValue.rev + 1;
-			writeTile(tile.data, pos, len);
-			TileSlot value = new TileSlot(pos, len, tile.type, rev);			
-			if(!map.replace(key, TileSlot.CONCURRENT_UPDATE, value)) {
-				throw new RuntimeException("concurrent tile write error " + key.toString());
-			}
-			addKey(key);
-			if(freeSlotFull != null) {
-				freeSet.add(freeSlotFull);
-				freeSetAddCounter.getAndIncrement();
-			}
-			if(freeSlotPart != null) {
-				freeSet.add(freeSlotPart);
-				freeSetAddCounter.getAndIncrement();
-			}
-		} finally {
-			flushLock.readLock().unlock();
-		}
+	        boolean inPlace = prevValue != null && prevValue.len >= len;
+	        FreeSlot freeSlotFull = null;
+	        FreeSlot freeSlotPart = null;
+	        FreeSlot writeSlot = null;
+	        boolean appended = false;
+	        long pos;
+
+	        if(inPlace) {
+	            pos = prevValue.pos;
+	            int lenDiff = prevValue.len - len;
+	            if(lenDiff > 0) {
+	                freeSlotPart = new FreeSlot(pos + len, lenDiff);
+	            }
+	        } else {
+	            if(prevValue != null) {
+	                freeSlotFull = new FreeSlot(prevValue.pos, prevValue.len);
+	            }
+	            writeSlot = pollFreeSlot(len);
+	            if(writeSlot == null) {
+	                pos = fileLimit.getAndAdd(len);
+	                appended = true;
+	            } else {
+	                pos = writeSlot.pos;
+	                int lenDiff = writeSlot.len - len;
+	                if(lenDiff > 0) {
+	                    freeSlotPart = new FreeSlot(pos + len, lenDiff);
+	                }
+	            }
+	        }
+
+	        int rev = prevValue == null ? ThreadLocalRandom.current().nextInt() : prevValue.rev + 1;
+
+	        boolean written = false;
+	        try {
+	            writeTile(tile.data, pos, len);
+	            TileSlot value = new TileSlot(pos, len, tile.type, rev);
+	            if(!map.replace(key, TileSlot.CONCURRENT_UPDATE, value)) {
+	                throw new RuntimeException("concurrent tile write error " + key);
+	            }
+	            addKey(key);
+	            written = true;
+	        } finally {
+	            if(!written) {
+	                rollbackWrite(key, prevValue, inPlace, writeSlot, appended, pos, len);
+	            }
+	        }
+
+	        if(written) {
+	            if(freeSlotFull != null) {
+	                freeSet.add(freeSlotFull);
+	                freeSetAddCounter.getAndIncrement();
+	            }
+	            if(freeSlotPart != null) {
+	                freeSet.add(freeSlotPart);
+	                freeSetAddCounter.getAndIncrement();
+	            }
+	        }
+	    } finally {
+	        flushLock.readLock().unlock();
+	    }
+	}
+
+	private TileSlot acquireConcurrentUpdateMarker(TileKey key) {
+	    TileSlot prevValue;
+	    int concurrentUpdateWaitCount = 0;
+	    while(true) {
+	        prevValue = map.get(key);
+	        if(prevValue == null) {
+	            if(map.putIfAbsent(key, TileSlot.CONCURRENT_UPDATE) == null) {
+	                return null;
+	            }
+	        } else {
+	            if(prevValue.isConcurrentUpdate()) {
+	                if(concurrentUpdateWaitCount >= 10) {
+	                    try {
+	                        Logger.info("wait for concurrent update (" + concurrentUpdateWaitCount + ")  " + key);
+	                        Thread.sleep(concurrentUpdateWaitCount * 100);
+	                    } catch (InterruptedException e) {
+	                        Logger.error(e);
+	                        Thread.currentThread().interrupt();
+	                    }
+	                }
+	                concurrentUpdateWaitCount++;
+	                if(concurrentUpdateWaitCount > 100) {
+	                    String message = "could not write tile because of persisting concurrent updates " + key;
+	                    Logger.error(message);
+	                    throw new RuntimeException(message);
+	                }
+	            } else {
+	                if(map.replace(key, prevValue, TileSlot.CONCURRENT_UPDATE)) {
+	                    return prevValue;
+	                }
+	            }
+	        }
+	    }
+	}
+
+
+	private void rollbackWrite(TileKey key, TileSlot prevValue, boolean inPlace, FreeSlot writeSlot, boolean appended, long pos, int len) {
+	    boolean entryCleared;
+	    if(prevValue == null) { // no prev value
+	        entryCleared = map.remove(key, TileSlot.CONCURRENT_UPDATE);
+	        if(!entryCleared) {
+	            Logger.error("could not remove concurrent update marker " + key);
+	        }
+	    } else if(inPlace) { // prev value and in place write
+	        entryCleared = map.remove(key, TileSlot.CONCURRENT_UPDATE);
+	        if(entryCleared) {
+	            Logger.error("tile write failed, removed possibly corrupt tile " + key
+	                    + "  slot pos=" + prevValue.pos + " len=" + prevValue.len);
+	            freeSet.add(new FreeSlot(prevValue.pos, prevValue.len));
+	            freeSetAddCounter.getAndIncrement();
+	        } else {
+	            Logger.error("could not remove concurrent update marker of corrupt tile " + key);
+	        }
+	    } else {  // prev value and write at new location
+	        entryCleared = map.replace(key, TileSlot.CONCURRENT_UPDATE, prevValue);
+	        if(!entryCleared) {
+	            Logger.error("could not restore tile slot " + key);
+	        }
+	    }
+	    if(entryCleared) {
+	        if(writeSlot != null) {
+	            freeSet.add(writeSlot);
+	            freeSetAddCounter.getAndIncrement();
+	        } else if(appended && pos >= 0) {
+	            freeSet.add(new FreeSlot(pos, len));
+	            freeSetAddCounter.getAndIncrement();
+	        }
+	    }
 	}
 
 	private int countAdjacentFreeSlots() {
@@ -245,41 +301,47 @@ public class TileStorage implements RasterUnitStorage {
 	}
 
 	private int consolidateFreeSlotsDirect() {
-		Timer.resume("consolidateFreeSlots");
-		flushLock.writeLock().lock();
-		try {		
-			FreeSlot[] orderedFreeSlots = freeSet.stream().toArray(FreeSlot[]::new);
-			Arrays.sort(orderedFreeSlots, FreeSlot.POS_COMPARATOR);
+	    Timer.resume("consolidateFreeSlots");
+	    flushLock.writeLock().lock();
+	    try {		
+	        FreeSlot[] orderedFreeSlots = freeSet.stream().toArray(FreeSlot[]::new);
+	        Arrays.sort(orderedFreeSlots, FreeSlot.POS_COMPARATOR);
 
-			int consolidatedFreeSlotsCount = 0;
-			FreeSlot prev = null;
-			long nextPos = -1;
-			for(FreeSlot curr: orderedFreeSlots) {
-				if(curr.pos == nextPos) {
-					FreeSlot consolidatedFreeSlot = new FreeSlot(prev.pos, prev.len + curr.len);
-					if(!freeSet.remove(prev)) {
-						throw new RuntimeException("freeSet consolidate error");
-					}
-					if(!freeSet.remove(curr)) {
-						throw new RuntimeException("freeSet consolidate error");
-					}
-					if(!freeSet.add(consolidatedFreeSlot)) {
-						throw new RuntimeException("freeSet consolidate error");
-					}
-					consolidatedFreeSlotsCount++;
-					prev = consolidatedFreeSlot;
-					nextPos = consolidatedFreeSlot.nextPos();
-				} else {
-					prev = curr;
-					nextPos = curr.nextPos();
-				}
-			}			
+	        int consolidatedFreeSlotsCount = 0;
+	        FreeSlot prev = null;
+	        long nextPos = -1;
+	        for(FreeSlot curr: orderedFreeSlots) {
+	            if(curr.pos == nextPos) {
+	                long mergedLen = (long) prev.len + curr.len;
+	                if(mergedLen <= Integer.MAX_VALUE) {
+	                    FreeSlot consolidatedFreeSlot = new FreeSlot(prev.pos, (int) mergedLen);
+	                    if(!freeSet.remove(prev)) {
+	                        throw new RuntimeException("freeSet consolidate error");
+	                    }
+	                    if(!freeSet.remove(curr)) {
+	                        throw new RuntimeException("freeSet consolidate error");
+	                    }
+	                    if(!freeSet.add(consolidatedFreeSlot)) {
+	                        throw new RuntimeException("freeSet consolidate error");
+	                    }
+	                    consolidatedFreeSlotsCount++;
+	                    prev = consolidatedFreeSlot;
+	                    nextPos = consolidatedFreeSlot.nextPos();
+	                } else {
+	                    prev = curr;
+	                    nextPos = curr.nextPos();
+	                }
+	            } else {
+	                prev = curr;
+	                nextPos = curr.nextPos();
+	            }
+	        }			
 
-			return consolidatedFreeSlotsCount;
-		} finally {
-			flushLock.writeLock().unlock();
-			Timer.stop("consolidateFreeSlots");
-		}
+	        return consolidatedFreeSlotsCount;
+	    } finally {
+	        flushLock.writeLock().unlock();
+	        Timer.stop("consolidateFreeSlots");
+	    }
 	}
 
 	private void optionalConsolidateFreeSlots() {
@@ -367,28 +429,13 @@ public class TileStorage implements RasterUnitStorage {
 			flushLock.readLock().unlock();
 		}
 	}
-
+	
 	private void writeTile(byte[] data, long pos, int len) throws IOException {
-		ByteBuffer byteBuffer = ByteBuffer.allocateDirect(len);
-		byteBuffer.order(ByteOrder.LITTLE_ENDIAN);
-		byteBuffer.put(data);
-		((Buffer) byteBuffer).flip(); // fix compatibility with older versions than JDK9
-		writeTile(data, pos, len, byteBuffer);
-	}
-
-	private void writeTile(byte[] data, long pos, int len, ByteBuffer byteBuffer) throws IOException {
-		int bufferPos = byteBuffer.position();
-		int bufferLimit = byteBuffer.limit();
-		if(bufferLimit - bufferPos != len) {
-			throw new RuntimeException("bufferLimit - bufferPos != len   " + bufferLimit + "  " + bufferPos + "  " + len);
-		}
-		int written = 0;
-		while(written < len) {
-			written += tileFileChannel.write(byteBuffer, pos + written);
-		}
-		if(written != len) {
-			throw new RuntimeException("write error");
-		}
+	    ByteBuffer buffer = ByteBuffer.wrap(data, 0, len);
+	    int written = 0;
+	    while (written < len) {
+	        written += tileFileChannel.write(buffer, pos + written);
+	    }
 	}
 
 	public Tile readTile(int t, int b, int y, int x) throws IOException {
@@ -452,30 +499,19 @@ public class TileStorage implements RasterUnitStorage {
 			flushLock.readLock().unlock();
 		}
 	}
-
+	
 	private byte[] readTile(long pos, int len) throws IOException {
-		ByteBuffer byteBuffer = ByteBuffer.allocateDirect(len);
-		byteBuffer.order(ByteOrder.LITTLE_ENDIAN);
-		readTile(pos, len, byteBuffer);
-		((Buffer) byteBuffer).flip(); // fix compatibility with older versions than JDK9
-		byte[] data = new byte[len];
-		byteBuffer.get(data);
-		return data;
-	}
-
-	private void readTile(long pos, int len, ByteBuffer byteBuffer) throws IOException {
-		int bufferPos = byteBuffer.position();
-		int bufferLimit = byteBuffer.limit();
-		if(bufferLimit - bufferPos != len) {
-			throw new RuntimeException("bufferLimit - bufferPos != len   " + bufferLimit + "  " + bufferPos + "  " + len);
-		}
-		int readLen = 0;
-		while(readLen < len) {
-			readLen += tileFileChannel.read(byteBuffer, pos + readLen);
-		}
-		if(readLen != len) {
-			throw new RuntimeException("read error");
-		}
+	    byte[] data = new byte[len];
+	    ByteBuffer buffer = ByteBuffer.wrap(data);
+	    int readLen = 0;
+	    while (readLen < len) {
+	        int n = tileFileChannel.read(buffer, pos + readLen);
+	        if (n < 0) {
+	            throw new IOException("unexpected EOF at " + (pos + readLen));
+	        }
+	        readLen += n;
+	    }
+	    return data;
 	}
 
 	public void flush() throws IOException {
@@ -497,6 +533,9 @@ public class TileStorage implements RasterUnitStorage {
 				freeSet.clear();
 				freeSetAddCounter.set(0);
 				map.clear();
+				rowKeys.clear();
+				bandKeys.clear();
+				timeKeys.clear();
 			}
 		} finally {
 			flushLock.writeLock().unlock();
@@ -506,7 +545,7 @@ public class TileStorage implements RasterUnitStorage {
 	public static void writeIndexVersion1(ConcurrentSkipListMap<TileKey, TileSlot> map, Path path) throws IOException {
 		int mapLen = map.size();
 		final int ENTRY_LEN = 6 * 4 + 8;
-		long fileLen = 4 + 4 + 4 + mapLen * ENTRY_LEN;
+		long fileLen = 4 + 4 + 4 + (long) mapLen * ENTRY_LEN;
 		if(fileLen > Integer.MAX_VALUE) {
 			throw new RuntimeException("index file too large");
 		}
@@ -535,6 +574,7 @@ public class TileStorage implements RasterUnitStorage {
 			if(fileWritten != fileLen) {
 				throw new RuntimeException("write error");
 			}
+			indexFileChannel.force(true);
 		}
 	}
 
@@ -543,7 +583,7 @@ public class TileStorage implements RasterUnitStorage {
 		final int ENTRY_LEN = 6 * 4 + 8;
 		final int COMPRESSORS = 8;
 		final int MAX_OVERHEAD = COMPRESSORS * 16; // estimation
-		long maxFileLen = 4 + 4 + 4 + MAP_LEN * ENTRY_LEN + MAX_OVERHEAD;
+		long maxFileLen = 4 + 4 + 4 + (long) MAP_LEN * ENTRY_LEN + MAX_OVERHEAD;
 		if(maxFileLen > Integer.MAX_VALUE) {
 			throw new RuntimeException("index file too large");
 		}
@@ -658,6 +698,7 @@ public class TileStorage implements RasterUnitStorage {
 			if(fileWritten != dataSize) {
 				throw new RuntimeException("write error");
 			}
+			indexFileChannel.force(true);
 		}
 	}
 
@@ -675,8 +716,12 @@ public class TileStorage implements RasterUnitStorage {
 			ByteBuffer byteBuffer = ByteBuffer.allocateDirect((int) fileLen);
 			byteBuffer.order(ByteOrder.LITTLE_ENDIAN);					
 			int fileRead = 0;
-			while(fileRead < fileLen) {
-				fileRead += indexFileChannel.read(byteBuffer);
+			while(fileRead < fileLen) {			
+				int n = indexFileChannel.read(byteBuffer);
+				if(n < 0) {
+					throw new IOException("unexpected EOF");
+				}
+				fileRead += n;				
 			}
 			if(fileRead != fileLen) {
 				throw new RuntimeException("read error");
@@ -1057,8 +1102,8 @@ public class TileStorage implements RasterUnitStorage {
 		try {
 			long cnt = 0;
 			for(int t:this.timeKeys) {	
-				TileKey min = new TileKey(t, Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE);
-				TileKey max = new TileKey(t, Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE);
+				TileKey min = new TileKey(t, b, Integer.MIN_VALUE, Integer.MIN_VALUE);
+				TileKey max = new TileKey(t, b, Integer.MAX_VALUE, Integer.MAX_VALUE);
 				ConcurrentNavigableMap<TileKey, TileSlot> tmap = map.subMap(min, true, max, true);
 				int subSize = tmap.size();				
 				if(subSize > 0) {
@@ -1112,7 +1157,7 @@ public class TileStorage implements RasterUnitStorage {
 		}		
 		return cnt == 0 ? null : new long[] {min, sum/cnt, max};
 	}
-	
+
 	@Override
 	public Range2d getTileRange2d() {
 		int xmin = Integer.MAX_VALUE;
@@ -1138,7 +1183,7 @@ public class TileStorage implements RasterUnitStorage {
 		Range2d tileRange = new Range2d(xmin, ymin, xmax, ymax);
 		return tileRange.isEmptyMarker() ? null : tileRange;
 	}
-	
+
 	@Override
 	public KeyRange getKeyRange() {
 		int xmin = Integer.MAX_VALUE;
@@ -1172,11 +1217,11 @@ public class TileStorage implements RasterUnitStorage {
 				bmax = b;
 			}
 			int t = tileKey.t;
-			if(t < bmin) {
-				bmin = t;
+			if(t < tmin) {
+				tmin = t;
 			}
 			if(tmax < t) {
-				bmax = t;
+				tmax = t;
 			}
 		}
 		KeyRange keyRange = new KeyRange(xmin, ymin, bmin, tmin, xmax, ymax, bmax, tmax);

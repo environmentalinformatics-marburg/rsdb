@@ -1,15 +1,10 @@
 package vectordb;
 
-import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.PrintWriter;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -43,6 +38,7 @@ import pointcloud.Rect2d;
 import pointdb.base.Point2d;
 import pointdb.base.PolygonUtil.PolygonWithHoles;
 import server.api.vectordbs.VectordbDetails;
+import util.FileUtil;
 import util.GeoUtil;
 import util.GeoUtil.Transformer;
 import util.Util;
@@ -100,11 +96,7 @@ public class VectorDB {
 		try {
 			LinkedHashMap<String, Object> map = new LinkedHashMap<String, Object>();
 			metaToYaml(map);
-			Yaml yaml = new Yaml();
-			PrintWriter out = new PrintWriter(new BufferedWriter(new FileWriter(config.metaTempFile)));
-			yaml.dump(map, out);
-			out.close();
-			Files.move(config.metaTempPath, config.metaPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			FileUtil.writeSafeYAML(config.metaPath, map, true);
 		} catch (Exception e) {
 			e.printStackTrace();
 			Logger.warn(e);

@@ -1,15 +1,7 @@
 package postgis;
 
-import java.io.BufferedWriter;
-import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileWriter;
 import java.io.InputStream;
-import java.io.PrintWriter;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -38,6 +30,7 @@ import net.postgis.jdbc.PGgeometry;
 import pointcloud.Rect2d;
 import postgis.style.StyleProvider;
 import postgis.style.StyleProviderFactory;
+import util.FileUtil;
 import util.Interruptor;
 import util.Timer;
 import util.Util;
@@ -67,9 +60,6 @@ public class PostgisLayer extends PostgisLayerBase {
 	private ACL acl_owner = EmptyACL.ADMIN;
 	private Informal informal = Informal.EMPTY;
 
-	private final Path metaPathTemp;
-	private final File metaFileTemp;
-
 	private StyleProvider styleProvider = StyleProviderFactory.DEFAULT_STYLE_PROVIDER;
 
 	private StructuredAccess structuredAccess = StructuredAccess.DEFAULT;
@@ -96,9 +86,6 @@ public class PostgisLayer extends PostgisLayerBase {
 	public PostgisLayer(PostgisLayerConfig postgisLayerConfig, PostgisConnector postgisConnector) {	
 		super(postgisLayerConfig.name, postgisLayerConfig.metaPath);
 		class_fields = new ReadonlyArray<String>(new String[]{});
-
-		metaPathTemp = Paths.get(postgisLayerConfig.metaPath.toString()+"_temp");
-		metaFileTemp = metaPathTemp.toFile();
 
 		readMeta();
 
@@ -246,11 +233,7 @@ public class PostgisLayer extends PostgisLayerBase {
 		try {
 			LinkedHashMap<String, Object> map = new LinkedHashMap<String, Object>();
 			metaToYaml(map);
-			Yaml yaml = new Yaml();
-			PrintWriter out = new PrintWriter(new BufferedWriter(new FileWriter(metaFileTemp)));
-			yaml.dump(map, out);
-			out.close();
-			Files.move(metaPathTemp, metaPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			FileUtil.writeSafeYAML(metaPath, map, true);
 		} catch (Exception e) {
 			e.printStackTrace();
 			Logger.warn(e);

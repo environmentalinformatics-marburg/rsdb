@@ -14,8 +14,7 @@ import broker.acl.ACL;
 import broker.acl.AclUtil;
 import util.yaml.YamlMap;
 
-public class PointCloudConfig {
-	
+public class PointCloudConfig {	
 
 	public final String name;
 	public final Path path;

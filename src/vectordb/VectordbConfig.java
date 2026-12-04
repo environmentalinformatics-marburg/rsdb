@@ -8,8 +8,6 @@ public class VectordbConfig {
 	public final Path path;
 	public final Path metaPath;
 	public final File metaFile;
-	public final Path metaTempPath;
-	public final File metaTempFile;
 	public final Path dataPath;
 	public final File dataFile;
 
@@ -18,8 +16,6 @@ public class VectordbConfig {
 		this.path = path;
 		this.metaPath = path.resolve("meta.yml");
 		this.metaFile = this.metaPath.toFile();
-		this.metaTempPath = path.resolve("meta.temp.yml");
-		this.metaTempFile = this.metaTempPath.toFile();
 		this.dataPath = path.resolve("data");
 		this.dataFile = this.dataPath.toFile();
 	}

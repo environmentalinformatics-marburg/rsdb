@@ -26,13 +26,13 @@ import org.eclipse.jetty.util.StringUtil;
 import org.eclipse.jetty.util.security.Credential;
 
 import jakarta.servlet.ServletRequest;
+import util.FileUtil;
 import util.collections.vec.Vec;
 import util.yaml.YamlMap;
 import util.yaml.YamlUtil;
 
 
 public class AccountManager extends UserStore implements IdentityService, LoginService {
-
 
 	private final Path accountsPath;
 	private final Path realmPropertiesPath;
@@ -110,7 +110,7 @@ public class AccountManager extends UserStore implements IdentityService, LoginS
 			}
 		}
 		yamlMap.put("accounts", vec);		
-		YamlUtil.writeSafeYamlMap(accountsPath, yamlMap);
+		FileUtil.writeSafeYAML(accountsPath, yamlMap, false);
 	}
 
 	//UserStore

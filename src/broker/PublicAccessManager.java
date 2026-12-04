@@ -5,11 +5,11 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.function.BiConsumer;
 
+import util.FileUtil;
 import util.yaml.YamlMap;
 import util.yaml.YamlUtil;
 
-public class PublicAccessManager {
-	
+public class PublicAccessManager {	
 
 	private final Path publicAccessPath;
 	private HashMap<String, PublicAccess> publicAccessMap;
@@ -48,7 +48,7 @@ public class PublicAccessManager {
 			LinkedHashMap<String, Object> map = publicAccess.toMap();
 			publicMap.put(id, map);
 		});	
-		YamlUtil.writeSafeYamlMap(publicAccessPath, yamlMap);
+		FileUtil.writeSafeYAML(publicAccessPath, yamlMap, false);		
 	}
 
 	public void forEach(BiConsumer<String, PublicAccess> action) {
