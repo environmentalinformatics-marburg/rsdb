@@ -106,7 +106,7 @@ public class PointCloud implements AutoCloseable {
 		attr_blue = griddb.getAttribute("blue");
 	}
 
-	private void creatMissingAttributes(AttributeSelector selector) {
+	private void createMissingAttributes(AttributeSelector selector) {
 		boolean changed = false;
 
 		if(selector.x && attr_x == null) {
@@ -173,7 +173,7 @@ public class PointCloud implements AutoCloseable {
 
 	public Tile createTile(CellTable cellTable, int cx, int cy, int cz, int t, int compression_level) throws IOException {
 		AttributeSelector selector = cellTable.toSelector();
-		creatMissingAttributes(selector);
+		createMissingAttributes(selector);
 		int column_count = selector.count();
 		byte[][] columns = new byte[column_count][];
 		Attribute[] attributes = new Attribute[column_count];
@@ -887,15 +887,12 @@ public class PointCloud implements AutoCloseable {
 	}
 
 	public boolean isVersionOrNewer(int version_major, int version_minor, int version_patch) {
-		if(this.version_major < version_major) {
-			return false;
+		if(this.version_major != version_major) {
+			return this.version_major > version_major;
 		}
-		if(this.version_minor < version_minor) {
-			return false;
+		if(this.version_minor != version_minor) {
+			return this.version_minor > version_minor;
 		}
-		if(this.version_patch < version_patch) {
-			return false;
-		}
-		return true;
+		return this.version_patch >= version_patch;
 	}
 }

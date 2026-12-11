@@ -22,7 +22,6 @@ public class RdatPointDataFrame {
 		void write(DataOutput dataOutput, Collection<GeoPoint> points) throws IOException;
 	}
 
-	@SuppressWarnings("serial")
 	private static Map<String, ColumnWriter> columnsMap = new LinkedHashMap<String,ColumnWriter>(){{
 		put("x", RdatPointDataFrame::writeX);
 		put("y", RdatPointDataFrame::writeY);

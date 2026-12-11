@@ -196,13 +196,6 @@ public class RasterGenerator {
 						for (int wy = wybegin; wy <= wyend; wy++) {
 							Vec<GeoPoint>[] wrow = grid[wy];
 							for (int wx = wxbegin; wx <= wxend; wx++) {
-								/*for(GeoPoint p:wrow[wx]) {							
-								double[] rxt = rx[i];
-								rxt[0] = p.x;
-								rxt[1] = p.y;
-								ry[i] = p.z;
-								i++;
-							}*/
 								if(!wrow[wx].isEmpty()) {
 									double[] rxt = rx[i];
 									GeoPoint p = wrow[wx].get(0);
@@ -212,11 +205,12 @@ public class RasterGenerator {
 									i++;
 								}
 							}
-							OLSMultipleLinearRegression regression = new OLSMultipleLinearRegression();
-							regression.newSampleData(ry, rx);
-							double[] reg = regression.estimateRegressionParameters();
-							return reg[0]+reg[1]*rasterGrid.get_cell_x(x)+reg[2]*rasterGrid.get_cell_y(y);
+							
 						}
+						OLSMultipleLinearRegression regression = new OLSMultipleLinearRegression();
+						regression.newSampleData(ry, rx);
+						double[] reg = regression.estimateRegressionParameters();
+						return reg[0]+reg[1]*rasterGrid.get_cell_x(x)+reg[2]*rasterGrid.get_cell_y(y);
 					}
 					catch(SingularMatrixException e) {
 						//singularMatrixExceptionCount++;

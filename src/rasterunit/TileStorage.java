@@ -933,12 +933,14 @@ public class TileStorage implements RasterUnitStorage {
 	public Range2d getTileRange2dOfSubset(BandKey bandKey, Range2d subsetTileRange) {
 		int xmin = Integer.MAX_VALUE;
 		int xmax = Integer.MIN_VALUE;
-		NavigableSet<TileKey> mapKeys = map.keySet();		
+		int ymin = Integer.MAX_VALUE;
+		int ymax = Integer.MIN_VALUE;
+		NavigableSet<TileKey> mapKeys = map.keySet();
 		NavigableSet<RowKey> subsetRowKeys = getRowKeys(bandKey.t, bandKey.b, subsetTileRange.ymin, subsetTileRange.ymax);
 		if(subsetRowKeys.isEmpty()) {
 			return null;
 		}
-		for(RowKey rowKey : subsetRowKeys) {			
+		for(RowKey rowKey : subsetRowKeys) {
 			NavigableSet<TileKey> row = mapKeys.subSet(rowKey.toTileKey(subsetTileRange.xmin), true, rowKey.toTileKey(subsetTileRange.xmax), true);
 			if(!row.isEmpty()) {
 				TileKey minKey = row.first();
@@ -949,10 +951,16 @@ public class TileStorage implements RasterUnitStorage {
 				if(xmax < maxKey.x) {
 					xmax = maxKey.x;
 				}
+				if(rowKey.y < ymin) {
+					ymin = rowKey.y;
+				}
+				if(ymax < rowKey.y) {
+					ymax = rowKey.y;
+				}
 			}
 		}
-		return xmin == Integer.MAX_VALUE || xmax == Integer.MIN_VALUE ? null : new Range2d(xmin, subsetRowKeys.first().y, xmax, subsetRowKeys.last().y);
-	}	
+		return xmin == Integer.MAX_VALUE || xmax == Integer.MIN_VALUE ? null : new Range2d(xmin, ymin, xmax, ymax);
+	}
 
 	@Override
 	public TileCollection readTiles(int t, int b, int ymin, int ymax, int xmin, int xmax) {

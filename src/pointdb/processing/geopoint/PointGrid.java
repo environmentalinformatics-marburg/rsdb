@@ -200,8 +200,16 @@ public class PointGrid extends AbstractCollection<GeoPoint> implements GeoPointC
 		return cnt;
 	}
 
+	/**
+	 * Count not empty cells
+	 * @param wxbegin
+	 * @param wybegin
+	 * @param wxend
+	 * @param wyend
+	 * @return
+	 */
 	public int countWindow(int wxbegin, int wybegin, int wxend, int wyend) {
-		int cnt=0;
+		int cnt = 0;
 		for (int y = wybegin; y <= wyend; y++) {
 			Vec<GeoPoint>[] row = grid[y];
 			for (int x = wxbegin; x <= wxend; x++) {
