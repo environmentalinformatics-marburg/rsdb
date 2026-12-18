@@ -769,7 +769,7 @@ public class Terminal {
 				}
 				Path root = Paths.get(source);
 				AttributeSelector selector = new AttributeSelector().all();
-				Importer importer = new Importer(pointcloud, null, selector, Integer.MIN_VALUE);
+				Importer importer = new Importer(pointcloud, null, selector, Integer.MIN_VALUE, false);
 				Timer.start("total import");
 				TimeSlice timeSlice = new TimeSlice(0, "default");
 				importer.importDirectory(root, timeSlice);

@@ -53,7 +53,7 @@ public class Las {
 	public int point_Data_Record_Length;
 	public long number_of_point_records;
 
-	int point_data_record_format;
+	public int point_data_record_format;
 
 	public double[] offset;
 	public double[] scale_factor;

@@ -107,7 +107,6 @@ public class Subset extends CancelableRemoteProxy {
 				dst.setACL_owner(ACL.ofRole(username));
 			}
 			dst.setInformal(src.informal());
-			dst.commitMeta();
 
 			if(src.timeMapReadonly.isEmpty()) {
 				processTimeSlice(TimeSlice.ZERO_UNTITLED, dst);

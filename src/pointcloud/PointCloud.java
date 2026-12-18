@@ -86,7 +86,7 @@ public class PointCloud implements AutoCloseable {
 		griddb = new GridDB(config.path, "pointcloud", new ExtendedMetaHook(), config.preferredStorageType, config.transaction);
 		griddb.readMeta();
 		loadAttributes();
-		griddb.writeMeta();
+		griddb.writeMetaIfNeeded();
 	}
 
 	private void loadAttributes() {
@@ -333,7 +333,7 @@ public class PointCloud implements AutoCloseable {
 	}
 
 	public void commit() {
-		griddb.commit();
+		griddb.commit();		
 	}
 
 	@Override
@@ -875,10 +875,6 @@ public class PointCloud implements AutoCloseable {
 
 	public void setAssociatedRoiGroups(List<String> roi_groups) {
 		associated.setRoi_groups(roi_groups);
-		griddb.writeMeta();
-	}
-
-	public void commitMeta() {
 		griddb.writeMeta();
 	}
 

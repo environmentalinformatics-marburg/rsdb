@@ -125,6 +125,7 @@ public class GridDB implements AutoCloseable {
 	}
 
 	public synchronized void commit() {
+		writeMetaIfNeeded();
 		if (storage != null) {
 			storage.commit();
 		}
@@ -132,11 +133,11 @@ public class GridDB implements AutoCloseable {
 
 	@Override
 	public synchronized void close() throws IOException {
+		writeMetaIfNeeded();
 		if (storage != null) {
 			storage.close();
 			storage = null;
 		}
-		writeMetaIfNeeded();
 	}
 
 	/*private Tile getTile(int tx, int ty, int tz) throws IOException {

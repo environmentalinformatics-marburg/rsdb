@@ -813,12 +813,14 @@ public class Broker implements AutoCloseable {
 	}
 
 	public synchronized PointCloud getOrCreatePointCloud(String name, String storageType, boolean transactions) {
+		Util.checkStrictID(name);
 		PointCloudConfig config = PointCloudConfig.ofPath(pointcloud_root.resolve(name), storageType, transactions);
 		pointcloudConfigMap.put(config.name, config);
 		return getPointCloud(name);
 	}
 
 	public synchronized VoxelDB getOrCreateVoxeldb(String name, String storageType, boolean transactions) {
+		Util.checkStrictID(name);
 		VoxeldbConfig config = VoxeldbConfig.ofPath(voxeldb_root.resolve(name), storageType, transactions);
 		voxeldbConfigMap.put(config.name, config);
 		return getVoxeldb(name);
@@ -832,6 +834,7 @@ public class Broker implements AutoCloseable {
 	}
 
 	public synchronized VoxelDB createNewVoxeldb(String name, String storageType, boolean transactions) {
+		Util.checkStrictID(name);
 		if(voxeldbConfigMap.containsKey(name)) {
 			throw new RuntimeException("VoxelDB already exist: "+name);
 		}

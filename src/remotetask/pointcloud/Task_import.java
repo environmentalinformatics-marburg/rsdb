@@ -17,12 +17,15 @@ import broker.acl.ACL;
 import pointcloud.AttributeSelector;
 import pointcloud.Importer;
 import pointcloud.PointCloud;
+import pointcloud.PointCloudConfig;
 import pointcloud.Rect2d;
 import remotetask.CancelableRemoteProxyTask;
 import remotetask.Context;
 import remotetask.Description;
 import remotetask.Param;
 import util.JsonUtil;
+import util.TempDir;
+import util.Util;
 
 @task_pointcloud("import")
 @Description("Import all *.las and *.laz files at a folder (and subfolders) on the server into a new PointCloud layer.")
@@ -40,6 +43,7 @@ import util.JsonUtil;
 //@Param(name="transactions", type="boolean", desc="Use power failer safe (and slow) PointCloud operation mode. (RasterUnit only, default false)", example="false", required=false)
 @Param(name="acl", type="string_array" , desc="'read' roles of the new rasterdb laye' (default: empty, admin role only)", format="group1, my_group2", example="my_read_group", required=false)
 @Param(name="acl_mod", type="string_array" , desc="'modfiy' roles of the new rasterdb laye' (default: empty, admin role only)", format="my_group1, group2", example="my_write_group", required=false)
+@Param(name="dry_run", type="boolean", desc="Dry run: no real import. Checks and prints statistics (default: false, run real import)", example="true", required=false)
 public class Task_import extends CancelableRemoteProxyTask {
 
 	private static final CRSFactory CRS_FACTORY = new CRSFactory();
@@ -56,111 +60,157 @@ public class Task_import extends CancelableRemoteProxyTask {
 	}
 
 	@Override
-	public void process() throws IOException {		
+	public void process() throws IOException {
 		String name = task.getString("pointcloud");
-		
+		Util.checkStrictID(name);
 		if(broker.hasPointCloud(name)) {
 			throw new RuntimeException("Pointcloud already exists. Currently, in not already existing pointclods can be imported only.");
 		}
 
-		int compression_level = task.optInt("compression_level", Integer.MIN_VALUE);
-
-		AttributeSelector selector = new AttributeSelector().all();
-		JSONArray omit_attributes = task.optJSONArray("omit_attributes");
-		if(omit_attributes != null) {
-			int omit_attributes_len = omit_attributes.length();
-			for (int i = 0; i < omit_attributes_len; i++) {
-				String omit_attribute = omit_attributes.getString(i);			
-				selector.set(omit_attribute, false);
-			}
+		boolean dry_run = false;
+		if(task.has("dry_run")) {
+			dry_run = task.getBoolean("dry_run");
 		}
 
-		Rect2d filterRect = null;
-		JSONArray rect_Text = task.optJSONArray("rect");
-		if(rect_Text != null) {
-			double rect_xmin = rect_Text.getDouble(0);
-			double rect_ymin = rect_Text.getDouble(1);
-			double rect_xmax = rect_Text.getDouble(2);
-			double rect_ymax = rect_Text.getDouble(3);
-			filterRect = new Rect2d(rect_xmin, rect_ymin, rect_xmax, rect_ymax);
-		}
-
-		String storage_type = task.optString("storage_type", "TileStorage");
-		boolean transactions = task.optBoolean("transactions", false);
-		PointCloud pointcloud = broker.createNewPointCloud(name, storage_type, transactions);
-		double cellsize = task.optDouble("cellsize", 100);
-		pointcloud.trySetCellsize(cellsize);
-		double cellscale = task.optDouble("cellscale", 100);
-		pointcloud.trySetCellscale(cellscale);		
-
-		String timeSliceName = task.optString("time_slice", null);
-		TimeSlice timeSlice;
-		if(timeSliceName == null || timeSliceName.isBlank()) {
-			timeSlice = pointcloud.timeMapReadonly.get(0);
-			if(timeSlice == null) {
-				timeSlice = new TimeSlice(0, "untitled");
-				pointcloud.setTimeSlice(timeSlice);
+		if (dry_run) {
+			try (TempDir tempDir = TempDir.create("pointcloud_dry_run")) {
+				runImport(true, tempDir.path(), name);
 			}
 		} else {
-			timeSlice = pointcloud.addTimeSlice(new TimeSliceBuilder(timeSliceName));
-		}		
+			runImport(false, null, name);
+		}
+	}
 
-		int epsg = task.optInt("epsg", 0);
-		String proj4 = task.optString("proj4", null);
-		if(epsg > 0) { // set EPSG
-			pointcloud.setCodeEPSG(epsg);
-			if(proj4 != null) { // set EPSG, set PROJ4
-				pointcloud.setProj4(proj4);
-			} else { // set EPSG, no PROJ4
-				try {
-					CoordinateReferenceSystem crs = CRS_FACTORY.createFromName("EPSG:" + epsg);
-					String crsParams = crs.getParameterString();
-					if(!crsParams.isEmpty()) {
-						pointcloud.setProj4(crsParams);
+	private void runImport(boolean dry_run, Path dryRunRoot, String name) throws IOException {
+		PointCloud pointcloud = null;
+		try {
+			int compression_level = task.optInt("compression_level", Integer.MIN_VALUE);
+
+			AttributeSelector selector = new AttributeSelector().all();
+			JSONArray omit_attributes = task.optJSONArray("omit_attributes");
+			if(omit_attributes != null) {
+				int omit_attributes_len = omit_attributes.length();
+				for (int i = 0; i < omit_attributes_len; i++) {
+					String omit_attribute = omit_attributes.getString(i);			
+					selector.set(omit_attribute, false);
+				}
+			}
+
+			Rect2d filterRect = null;
+			JSONArray rect_Text = task.optJSONArray("rect");
+			if(rect_Text != null) {
+				double rect_xmin = rect_Text.getDouble(0);
+				double rect_ymin = rect_Text.getDouble(1);
+				double rect_xmax = rect_Text.getDouble(2);
+				double rect_ymax = rect_Text.getDouble(3);
+				filterRect = new Rect2d(rect_xmin, rect_ymin, rect_xmax, rect_ymax);
+			}
+
+			String storage_type = task.optString("storage_type", "TileStorage");
+			boolean transactions = task.optBoolean("transactions", false);
+			if(dry_run) {
+				PointCloudConfig config = PointCloudConfig.ofPath(dryRunRoot.resolve(name), storage_type, transactions);
+				pointcloud = new PointCloud(config);
+			} else { 
+				pointcloud = broker.createNewPointCloud(name, storage_type, transactions);
+			}
+
+			double cellsize = task.optDouble("cellsize", 100);
+			pointcloud.trySetCellsize(cellsize);
+			double cellscale = task.optDouble("cellscale", 100);
+			pointcloud.trySetCellscale(cellscale);		
+
+			String timeSliceName = task.optString("time_slice", null);
+			TimeSlice timeSlice;
+			if(timeSliceName == null || timeSliceName.isBlank()) {
+				timeSlice = pointcloud.timeMapReadonly.get(0);
+				if(timeSlice == null) {
+					timeSlice = new TimeSlice(0, "untitled");
+					pointcloud.setTimeSlice(timeSlice);
+				}
+			} else {
+				timeSlice = pointcloud.addTimeSlice(new TimeSliceBuilder(timeSliceName));
+			}		
+
+			int epsg = task.optInt("epsg", 0);
+			String proj4 = task.optString("proj4", null);
+			if(epsg > 0) { // set EPSG
+				pointcloud.setCodeEPSG(epsg);
+				if(proj4 != null) { // set EPSG, set PROJ4
+					pointcloud.setProj4(proj4);
+				} else { // set EPSG, no PROJ4
+					try {
+						CoordinateReferenceSystem crs = CRS_FACTORY.createFromName("EPSG:" + epsg);
+						String crsParams = crs.getParameterString();
+						if(!crsParams.isEmpty()) {
+							pointcloud.setProj4(crsParams);
+						}
+					} catch(Exception e) {
+						Logger.warn(e);
 					}
-				} catch(Exception e) {
+				}			
+			} else if(proj4 != null) {  // no EPSG, set PROJ4
+				pointcloud.setProj4(proj4);
+				String epsgTry = CRS_FACTORY.readEpsgFromParameters(proj4);
+				if(epsgTry != null) {
+					pointcloud.setCode("EPSG:" + epsgTry);
+				}
+			} else { // no EPSG, no PROJ4
+				// nothing
+			}
+
+			if(proj4 != null) {
+				pointcloud.setProj4(proj4);
+			}
+
+			Logger.info(ctx.userIdentity);
+			if(ctx.userIdentity != null) {
+				String username = ctx.userIdentity.getUserPrincipal().getName();
+				pointcloud.setACL_owner(ACL.ofRole(username));
+			}
+			ACL acl = ACL.ofRoles(JsonUtil.optStringTrimmedList(task, "acl"));
+			ACL acl_mod = ACL.ofRoles(JsonUtil.optStringTrimmedList(task, "acl_mod"));
+			pointcloud.setACL(acl);
+			pointcloud.setACL_mod(acl_mod);
+
+			Importer importer = new Importer(pointcloud, filterRect, selector, compression_level, dry_run);
+			setRemoteProxy(importer);
+
+			String source = task.getString("source");
+			Path root = Paths.get(source);
+			if(dry_run) {
+				setMessage("start dry run import");
+			} else { 
+				setMessage("start import");
+			}			
+			importer.importDirectory(root, timeSlice );
+			setMessage("finished. imported files " + importer.file_counter + ",   erroneous files " + importer.file_error_counter);
+			pointcloud.getGriddb().storage().flush();
+			setMessage("finished import");
+			
+			if (!dry_run) {
+				boolean update_catalog = true;
+				if(update_catalog) {
+					setMessage("update catalog");
+					broker.catalog.refreshCatalog();
+				}
+			}
+			
+			if(dry_run) {
+				setMessage("dry run finished");
+			} else { 
+				setMessage("finished");
+			}
+			importer.printStats();
+		} finally {
+			if (dry_run && pointcloud != null) {
+				try {
+					pointcloud.close();          
+				} catch (Exception e) {
 					Logger.warn(e);
 				}
-			}			
-		} else if(proj4 != null) {  // no EPSG, set PROJ4
-			pointcloud.setProj4(proj4);
-			String epsgTry = CRS_FACTORY.readEpsgFromParameters(proj4);
-			if(epsgTry != null) {
-				pointcloud.setCode("EPSG:" + epsgTry);
 			}
-		} else { // no EPSG, no PROJ4
-			// nothing
 		}
-
-		if(proj4 != null) {
-			pointcloud.setProj4(proj4);
-		}
-
-		Logger.info(ctx.userIdentity);
-		if(ctx.userIdentity != null) {
-			String username = ctx.userIdentity.getUserPrincipal().getName();
-			pointcloud.setACL_owner(ACL.ofRole(username));
-		}
-		ACL acl = ACL.ofRoles(JsonUtil.optStringTrimmedList(task, "acl"));
-		ACL acl_mod = ACL.ofRoles(JsonUtil.optStringTrimmedList(task, "acl_mod"));
-		pointcloud.setACL(acl);
-		pointcloud.setACL_mod(acl_mod);
-
-		Importer importer = new Importer(pointcloud, filterRect, selector, compression_level);
-		setRemoteProxy(importer);
-
-		String source = task.getString("source");
-		Path root = Paths.get(source);
-		setMessage("start import");
-		importer.importDirectory(root, timeSlice );
-		setMessage("finished. imported files " + importer.file_counter + ",   erroneous files " + importer.file_error_counter);
-		pointcloud.getGriddb().storage().flush();
-		setMessage("finished import");
-		boolean update_catalog = true;
-		if(update_catalog) {
-			setMessage("update catalog");
-			broker.catalog.refreshCatalog();
-		}
-		setMessage("finished");
 	}
+
 }

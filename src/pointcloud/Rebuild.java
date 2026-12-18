@@ -138,7 +138,6 @@ public class Rebuild extends CancelableRemoteProxy {
 			}
 			dst.setAssociatedRasterDB(src.getAssociated().getRasterDB());
 			dst.setInformal(src.informal());
-			dst.commitMeta();
 
 			ReadonlyNavigableSetView<TileKey> tileKeys = src.getTileKeys();
 			int tileSize = tileKeys.size();
